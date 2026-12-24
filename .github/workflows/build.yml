@@ -1,0 +1,31 @@
+name: 编译可刷模块
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # ubuntu-latest 预装 Android NDK 与 CMake
+      - name: 编译并打包
+        run: |
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          chmod +x build.sh
+          ./build.sh
+
+      - name: 自检产物
+        run: |
+          unzip -l ksu_unity_fps_api.zip | grep "zygisk/arm64-v8a.so"
+          ! unzip -l ksu_unity_fps_api.zip | grep -q "libfps_worker.so"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ksu_unity_fps_api_flashable
+          path: ksu_unity_fps_api.zip
+          if-no-files-found: error
