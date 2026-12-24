@@ -1,0 +1,6 @@
+id=ksu_unity_fps_api
+name=Unity targetFrameRate API 调用 (Zygisk)
+version=v1.4.0
+versionCode=4
+author=Yuanbao
+description=通过 il2cpp 导出 API 调用引擎自身的 set_targetFrameRate，不 patch 任何代码段。需 Zygisk / Zygisk Next。
