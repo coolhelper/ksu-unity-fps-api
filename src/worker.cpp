@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cerrno>
+#include <time.h>
 #include <android/log.h>
 
 #include "config.h"
@@ -103,7 +104,8 @@ static int read_conf_int(const char* path, const char* key, int def) {
         char* v = line + kl + 1;
         char* end = nullptr;
         long n = strtol(v, &end, 10);
-        if (end != v && n > 0) val = (int)n;
+        // 允许 0：REAPPLY_MS=0 表示只调用一次。
+        if (end != v && n >= 0 && n <= 86400000L) val = (int)n;
         break;
     }
     fclose(f);
@@ -111,6 +113,13 @@ static int read_conf_int(const char* path, const char* key, int def) {
 }
 
 struct Task { int fps_default; };
+
+static void sleep_ms(int ms) {
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
+}
 
 static void* run(void* arg) {
     Task t = *static_cast<Task*>(arg);
@@ -122,6 +131,10 @@ static void* run(void* arg) {
     // 找不到键时用内置默认 REAPPLY_MS
     const int reap_ms = read_conf_int(CONF_PATH, "REAPPLY_MS", REAPPLY_MS);
     LOGI("worker up, target=%d, reapply=%dms", fps, reap_ms);
+    if (fps <= 0 || fps > 240) {
+        LOGE("invalid target fps: %d", fps);
+        return nullptr;
+    }
 
     void* h = wait_for_il2cpp(120);
     if (!h) { LOGE("libil2cpp.so not loaded after 120s, give up"); return nullptr; }
@@ -161,7 +174,7 @@ static void* run(void* arg) {
     if (reap_ms > 0) {
         long calls = 0;
         for (;;) {
-            usleep(reap_ms * 1000);
+            sleep_ms(reap_ms);
             if (!invoke_setter(setter, fps)) break;
             if (++calls % 200 == 0) LOGI("reapplied %ld times (target=%d)", calls, fps);
         }

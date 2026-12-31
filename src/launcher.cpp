@@ -36,11 +36,9 @@ private:
         if (!args || !args->nice_name || !env_) return false;
         const char* n = env_->GetStringUTFChars(args->nice_name, nullptr);
         if (!n) return false;
-        const size_t l = strlen(TARGET_PACKAGE);
-        bool ok = false;
-        if (l > 0 && strncmp(n, TARGET_PACKAGE, l) == 0) {
-            ok = (n[l] == '\0' || n[l] == ':');   // 兼容 :remote 子进程
-        }
+        // 只注入游戏主进程。旧版还会给 :xg_vip_service 等子进程起 worker，
+        // 但子进程没有 libil2cpp.so，会白等 120 秒并报错。
+        const bool ok = strcmp(n, TARGET_PACKAGE) == 0;
         env_->ReleaseStringUTFChars(args->nice_name, n);
         return ok;
     }

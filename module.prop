@@ -1,6 +1,6 @@
 id=ksu_unity_fps_api
-name=Unity targetFrameRate API 调用 (Zygisk)
-version=v1.4.0
-versionCode=4
-author=Yuanbao
-description=通过 il2cpp 导出 API 调用引擎自身的 set_targetFrameRate，不 patch 任何代码段。需 Zygisk / Zygisk Next。
+name=Unity 120FPS + 系统性能守护 (Zygisk)
+version=v2.0.0
+versionCode=5
+author=Cr4shed
+description=同 ID 升级：il2cpp API 设置 120 帧（不 patch 代码段）+ 游戏前台悬浮通知守护。需 Zygisk Next。
