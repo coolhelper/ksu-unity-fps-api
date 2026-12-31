@@ -1,25 +1,23 @@
 #pragma once
 
-// 目标游戏进程名（一般等于包名）；留空则不注入任何进程
+// 目标游戏进程名（必须与桌面启动的进程名完全一致）
 #define TARGET_PACKAGE "com.tencent.rmcn"
 
-// 目标 120：与 K Pad 2 当前 120Hz 渲染上限对齐。游戏自身未开放 120，
+// 以下三项编译进 zygisk/arm64-v8a.so，不再由游戏进程读取外部文件：
+// 游戏 UID 访问 /data/adb 不可靠，而把配置写进游戏数据目录既不必要也增加痕迹。
+// 目标 120：与 K Pad 2 当前 120Hz 显示上限对齐；游戏自身未开放 120，
 // 仍由本模块的 il2cpp set_targetFrameRate 调用完成解锁。
 #define TARGET_FPS 120
 
-// 游戏周期性把帧率写回时，用「高频重新调用 setter」代替「patch 掉写回指令」
-// 单位毫秒，默认 50ms（约每 8 个渲染帧刷一次）；不写任何游戏内存
-// 0 = 只调用一次（v2 起真正生效；旧版解析器会把 0 当成未设置而回退到 50）
+// 游戏写回帧率时重新调用 setter（不 patch 游戏代码、不写游戏内存）。
+// 单位毫秒；50ms 为原项目实测可用值，保留解锁所需的重刷。
 #define REAPPLY_MS 50
 
-// libil2cpp.so 载入后、首次触碰 VM API 前的等待（毫秒）。
-// UFU 需要手调 delay 就是为避开 il2cpp_init 未完成的竞态；0=不等
+// libil2cpp.so 进入 maps 后先等待，避免 il2cpp_init 尚未完成时访问 VM API。
+// 单位毫秒，0=不等待。不要随意改小，原项目记录过因此 abort。
 #define START_DELAY_MS 3000
 
-// libil2cpp.so 名称，加壳/改名过的游戏按需修改
+// libil2cpp.so 名称（当前目标版本未改名/加壳）
 #define IL2CPP_LIB_NAME "libil2cpp.so"
 
-// 必须放在游戏进程 UID 可读的位置：/data/adb 是 0700 root，注入线程读不到。
-// 根目录配置由模块 daemon 填充后同步到这里；读不到时使用上面的编译默认值。
-#define CONF_PATH "/data/user/0/com.tencent.rmcn/files/fp"
 #define LOG_TAG "UnityFpsApi"

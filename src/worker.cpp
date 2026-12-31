@@ -1,14 +1,14 @@
-// 常驻 worker：通过 libil2cpp.so 导出的 C API 调用引擎自己的
-// UnityEngine.Application.set_targetFrameRate(165)。
-// 全程只做「函数调用」，不写游戏代码段、不改函数体、不写 Unity 全局变量。
+// 常驻 worker：通过 libil2cpp.so 导出的 C API 调用引擎自身的
+// UnityEngine.Application.set_targetFrameRate(120)。
+// 只做函数调用；不写游戏代码段、不改函数体、不写 Unity 全局变量、
+// 不读写游戏数据目录、不读取任何外部配置文件。
 #include <dlfcn.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <time.h>
 #include <cstdio>
 #include <cstring>
-#include <cstdlib>
 #include <cerrno>
-#include <time.h>
 #include <android/log.h>
 
 #include "config.h"
@@ -46,7 +46,7 @@ static bool load_api(void* h) {
            p_class_get_method_from_name && p_runtime_invoke;
 }
 
-// 等 libil2cpp.so 出现在 maps 里；轮询 /proc/self/maps 而不是 hook do_dlopen
+// 等 libil2cpp.so 出现在 maps 里；不 hook do_dlopen。
 static void* wait_for_il2cpp(int timeout_s) {
     char line[512];
     for (int i = 0; i < timeout_s * 2; ++i) {
@@ -66,8 +66,7 @@ loaded:
     return h;
 }
 
-// 找 UnityEngine.Application.set_targetFrameRate：
-// 遍历 domain 里所有 assembly，直接试 class_from_name，省掉对 assembly 名称的依赖
+// 遍历 domain 的所有 assembly 查找 UnityEngine.Application.set_targetFrameRate(Int32)。
 static Il2CppMethod* find_setter(Il2CppDomain* domain) {
     size_t count = 0;
     const Il2CppAssembly** list = p_domain_get_assemblies(domain, &count);
@@ -77,39 +76,19 @@ static Il2CppMethod* find_setter(Il2CppDomain* domain) {
         if (!img) continue;
         Il2CppClass* klass = p_class_from_name(img, "UnityEngine", "Application");
         if (!klass) continue;
-        // set_targetFrameRate(int) —— 1 个参数
         Il2CppMethod* m = p_class_get_method_from_name(klass, "set_targetFrameRate", 1);
         if (m) return m;
     }
     return nullptr;
 }
 
-// 返回 false 表示托管层抛了异常，调用方应停止重刷
+// 返回 false 表示托管层抛了异常，调用方应停止重刷。
 static bool invoke_setter(Il2CppMethod* m, int fps) {
-    void* args[] = { &fps };            // primitive 参数传值地址，无需装箱
+    void* args[] = { &fps };
     Il2CppObject* exc = nullptr;
-    p_runtime_invoke(m, nullptr, args, &exc);   // 静态方法 obj=nullptr
+    p_runtime_invoke(m, nullptr, args, &exc);
     if (exc) { LOGE("runtime_invoke threw exception, stop reapply"); return false; }
     return true;
-}
-
-static int read_conf_int(const char* path, const char* key, int def) {
-    FILE* f = fopen(path, "re");
-    if (!f) return def;
-    char line[256];
-    int val = def;
-    const size_t kl = strlen(key);
-    while (fgets(line, sizeof(line), f)) {
-        if (line[0] == '#' || strncmp(line, key, kl) != 0 || line[kl] != '=') continue;
-        char* v = line + kl + 1;
-        char* end = nullptr;
-        long n = strtol(v, &end, 10);
-        // 允许 0：REAPPLY_MS=0 表示只调用一次。
-        if (end != v && n >= 0 && n <= 86400000L) val = (int)n;
-        break;
-    }
-    fclose(f);
-    return val;
 }
 
 struct Task { int fps_default; };
@@ -125,12 +104,9 @@ static void* run(void* arg) {
     Task t = *static_cast<Task*>(arg);
     delete static_cast<Task*>(arg);
 
-    // CONF_PATH 编译进 worker.so 自身，不依赖即将被 dlclose 的宿主 so
-    const int fps     = read_conf_int(CONF_PATH, "TARGET_FPS", t.fps_default);
-    // 只读毫秒键；旧 conf 里的 REAPPLY_INTERVAL（秒）不再生效，
-    // 找不到键时用内置默认 REAPPLY_MS
-    const int reap_ms = read_conf_int(CONF_PATH, "REAPPLY_MS", REAPPLY_MS);
-    LOGI("worker up, target=%d, reapply=%dms", fps, reap_ms);
+    const int fps = t.fps_default;
+    const int reap_ms = REAPPLY_MS;
+    LOGI("worker up, target=%d, reapply=%dms (compiled)", fps, reap_ms);
     if (fps <= 0 || fps > 240) {
         LOGE("invalid target fps: %d", fps);
         return nullptr;
@@ -141,13 +117,9 @@ static void* run(void* arg) {
     if (!load_api(h)) { LOGE("il2cpp API symbols incomplete (protected/renamed?)"); return nullptr; }
     LOGI("il2cpp API resolved");
 
-    // so 刚进 maps 时 il2cpp_init 往往还没跑完，此时碰任何 VM API 都会
-    // 触发 il2cpp 内部断言 -> abort()。UFU 的 delay 参数就是干这个的。
-    int start_delay = read_conf_int(CONF_PATH, "START_DELAY_MS", START_DELAY_MS);
-    if (start_delay > 0) usleep(start_delay * 1000);
+    // so 进 maps 不等于 il2cpp_init 完成；等固定窗口再访问 VM API。
+    if (START_DELAY_MS > 0) usleep(START_DELAY_MS * 1000);
 
-    // 自建线程必须先 attach，然后才能调用 domain_get_assemblies /
-    // class_from_name / runtime_invoke 等 VM API。顺序反了必崩。
     Il2CppDomain* domain = nullptr;
     for (int i = 0; i < 120; ++i) {
         domain = p_domain_get();
@@ -169,8 +141,7 @@ static void* run(void* arg) {
     if (!invoke_setter(setter, fps)) return nullptr;
     LOGI("called Application.set_targetFrameRate(%d) via il2cpp API", fps);
 
-    // 游戏若高频写回：用接近帧间隔的重复调用把值刷回来，
-    // 仍然不 patch 任何写回指令、不写游戏内存。
+    // 游戏写回目标帧率时，用引擎自己的 setter 调用回来，仍然不 patch 任何代码。
     if (reap_ms > 0) {
         long calls = 0;
         for (;;) {

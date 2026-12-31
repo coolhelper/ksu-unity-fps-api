@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# Best-effort cleanup when the module is uninstalled.
-PKG=com.tencent.rmcn
+# Best-effort cleanup when the module is uninstalled. Root-side files only;
+# the module never writes into the game's data directory.
 STATE=/data/adb/ksu_unity_fps_api.state
 PIDFILE=/data/adb/ksu_unity_fps_api.pid
 
@@ -13,5 +13,4 @@ if [ -f "$STATE" ]; then
 fi
 rm -f "$STATE" "$STATE.tmp" "$PIDFILE" "$PIDFILE.tmp" \
       /data/adb/ksu_unity_fps_api.log /data/adb/ksu_unity_fps_api.appconf.tmp
-rm -f "/data/user/0/$PKG/files/fp"
 exit 0

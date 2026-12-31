@@ -1,6 +1,6 @@
 id=ksu_unity_fps_api
 name=Unity 120FPS + 系统性能守护 (Zygisk)
-version=v2.0.0
-versionCode=5
+version=v2.1.0
+versionCode=6
 author=Cr4shed
-description=同 ID 升级：il2cpp API 设置 120 帧（不 patch 代码段）+ 游戏前台悬浮通知守护。需 Zygisk Next。
+description=同 ID 升级：120FPS/50ms 编译进模块（不读取游戏目录、不 patch 代码），仅注入游戏主进程；root 守护负责系统层优化。需 Zygisk Next。
