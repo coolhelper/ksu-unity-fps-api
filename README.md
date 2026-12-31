@@ -1,20 +1,26 @@
-# ksu_unity_fps_api — 120FPS 升级版（v2.1）
+# ksu_unity_fps_api — 失控进化 120FPS + 游戏内低分辨率守护（v2.2）
 
-在原项目 [coolhelper/ksu-unity-fps-api](https://github.com/coolhelper/ksu-unity-fps-api) 上做同 ID 升级：保留 `ksu_unity_fps_api` 模块身份，直接覆盖旧版即可，不需要再装第二个插件。原机制不变：Zygisk 注入 Unity 主进程，通过 `libil2cpp.so` 导出的 C API 调用 `UnityEngine.Application.set_targetFrameRate`；**不 patch 游戏代码段、不写游戏内存、不写游戏全局变量**。
+在原项目 [coolhelper/ksu-unity-fps-api](https://github.com/coolhelper/ksu-unity-fps-api) 上做同 ID 升级，并把原 `LowerSize` 的分辨率缩放并入同一个模块。安装后只需保留一个 `ksu_unity_fps_api`，旧 `LowerSize` 会被自动停用（卸载本模块时恢复它的启用状态）。
+
+原帧率机制不变：Zygisk 只注入游戏主进程，通过 `libil2cpp.so` 导出的 C API 调用 `UnityEngine.Application.set_targetFrameRate`；**不 patch 游戏代码段、不写游戏内存/全局变量、不读写游戏数据目录、不读取任何外部配置文件**。
 
 ## 这一版做了什么
 
-- 目标帧率从 165 改为 **120**，用于解锁后对齐 K Pad 2 当前的 120Hz 显示上限（游戏自身没有开放 120 档）。
-- 每 **50ms** 重新调用一次 setter，保留游戏写回目标帧率后的解锁保持能力（原项目实测 50ms 可用）。
-- 120 / 50ms / 3000ms 全部编译进 `zygisk/arm64-v8a.so`，**游戏进程不读取外部配置文件，游戏数据目录不落文件**。
-- 只注入主进程 `com.tencent.rmcn`；不再给 `:xg_vip_service` 等没有 il2cpp 的子进程起 worker（旧版会白等 120 秒后报错）。
-- 新增 root 守护进程（`service.sh` → `daemon.sh`）：游戏进入前台时临时关闭系统悬浮通知（Heads-up），切后台或退出后恢复原值，避免通知横幅造成掉帧尖峰。守护进程只读取 `/data/adb/ksu_unity_fps_api.conf`，不访问游戏数据目录。
-- 不含任何反检测、隐藏 root/Zygisk/模块痕迹或绕过游戏环境检测的代码。
+- 目标帧率从 165 改为 **120**，对齐 K Pad 2 当前 120Hz 显示上限（游戏自身未开放 120 档，由本模块解锁）。
+- 每 **50ms** 重新调用一次 setter，保留游戏写回目标帧率后的解锁能力（原项目实测 50ms 可用）。
+- 120 / 50ms / 3000ms 全部编译进 `zygisk/arm64-v8a.so`；游戏 UID 不读任何配置文件，游戏数据目录不落文件。
+- 只注入主进程 `com.tencent.rmcn`，不再给 `:xg_vip_service` 等无 il2cpp 子进程起 worker。
+- 新增 root 守护（`service.sh` → `daemon.sh`），只读 `/data/adb/ksu_unity_fps_api.conf`：
+  - **游戏进程存活期间**：按 `RES_SCALE_PCT` 等比例降低 `wm size`/`wm density`；默认 65% = 1220×1954 / 292dpi。
+  - **游戏进程退出后**：立即 `wm size reset` / `wm density reset`，恢复 100% 物理分辨率（1880×3008 / 450dpi）。
+  - 开机先把分辨率重置为 100%，只在游戏进程存在时切换，不影响日常桌面/其他应用。
+  - 游戏进入前台时临时关闭系统悬浮通知（Heads-up），切后台或退出后恢复原值。
+- 不含任何反检测、隐藏 root/Zygisk/模块痕迹或绕过游戏环境检测的代码。不碰 boot/vbmeta/分区/内核/电压/温控上限。
 
 ## 文件位置
 
 - 模块：`/data/adb/modules/ksu_unity_fps_api/`
-- root 配置：`/data/adb/ksu_unity_fps_api.conf`
+- root 配置：`/data/adb/ksu_unity_fps_api.conf`（仅 root 守护读取）
 - 守护日志：`/data/adb/ksu_unity_fps_api.log`
 - 帧率日志：`logcat -s UnityFpsApi`
 
@@ -28,21 +34,38 @@ called Application.set_targetFrameRate(120) via il2cpp API
 reapplied 200 times (target=120)
 ```
 
+正常守护日志示例：
+
+```
+daemon started (pid ..., root config only)
+game resolution -> 1220x1954/292 (65%)
+game foreground
+heads-up guard ON
+...
+game left foreground
+game process ended -> resolution restored to 100%
+heads-up guard restored to 1
+```
+
 ## root 配置
 
 ```sh
-CONFIG_VERSION=3
+CONFIG_VERSION=4
 HEADS_UP_GUARD=1   # 游戏前台时临时关闭悬浮通知；0=关闭本功能
+RES_GUARD=1        # 游戏进程存活时切低分辨率；0=关闭分辨率守护
+RES_SCALE_PCT=65   # 游戏内线性缩放比例：40~100；65=1220x1954/292dpi，100=不缩放
 ```
 
-修改 `HEADS_UP_GUARD` 后守护进程约 2 秒内生效；如果处于游戏前台，需要回到桌面或重启游戏后重新进入前台才会重新套用。帧率参数是编译期常量，修改 `src/config.h` 后重新编译，再覆盖模块并重启。
+- 改 `HEADS_UP_GUARD` 约 2 秒内生效；若在游戏中，需要切后台/重启游戏再回前台才会重新套用。
+- 改 `RES_SCALE_PCT` 后，若游戏正在运行，守护会在下一轮检测到变化并重新应用；下次启动新游戏进程也按新值生效。
+- 帧率/重刷/启动延迟为编译期常量，修改 `src/config.h` 后重新编译、覆盖模块并重启。
 
 ## 安全与回滚
 
-- 只改 `/data/adb/modules/ksu_unity_fps_api` 内的模块文件、`/data/adb` 下的配置/状态日志；不碰 boot、vbmeta、dtbo、内核、分区、CPU 电压或温控上限。
-- 首次升级会备份旧配置为 `/data/adb/ksu_unity_fps_api.conf.bak-pre-v3`。
-- 失败时可在 KernelSU 管理器禁用/卸载本模块，或把原 v1.4 模块目录与配置放回后重启。
-- 解锁帧率仍依赖 Zygisk 注入。原项目 README 已明确说明 Zygisk 注入/root 环境属于另一类可检测面，在线游戏可能违反其条款；本项目不处理、不隐藏、不绕过这一层，也无法保证账号零封号风险。
+- 只改 `/data/adb/modules/ksu_unity_fps_api` 内的模块文件、`/data/adb` 下配置/状态日志，以及游戏运行时的 `wm size/density` 与悬浮通知开关；不碰分区、内核、电压或温控上限。
+- 首次升级会备份旧配置为 `/data/adb/ksu_unity_fps_api.conf.bak-pre-v4`；旧 `LowerSize` 的 `disable` 标记会在卸载本模块时移除。
+- 失败时可把原 v1.4 模块目录与配置放回后重启；当前设备保留有原模块和原配置备份。
+- 解锁帧率仍依赖 Zygisk 注入。原项目 README 已明确说明 Zygisk 注入/root 环境属于另一类检测面，在线游戏可能违反其条款；本模块不处理、不隐藏、不绕过这一层，也无法保证账号零封号风险。
 
 ## 编译
 

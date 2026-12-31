@@ -1,6 +1,6 @@
 id=ksu_unity_fps_api
-name=Unity 120FPS + 系统性能守护 (Zygisk)
-version=v2.1.0
-versionCode=6
+name=失控进化 120FPS + 游戏内低分辨率守护 (Zygisk)
+version=v2.2.0
+versionCode=7
 author=Cr4shed
-description=同 ID 升级：120FPS/50ms 编译进模块（不读取游戏目录、不 patch 代码），仅注入游戏主进程；root 守护负责系统层优化。需 Zygisk Next。
+description=同 ID 升级并接管旧 LowerSize：120FPS/50ms 编译进模块（游戏不读文件、不 patch 代码）；仅游戏运行时降分辨率并静音悬浮通知，进程结束恢复 100% 分辨率与通知。需 Zygisk Next。

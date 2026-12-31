@@ -1,16 +1,18 @@
 #!/system/bin/sh
-# Root-only system guard for ksu_unity_fps_api v2.
-# Reads /data/adb/ksu_unity_fps_api.conf. It never reads or writes files under
-# the game's UID/data directory. While the game is top-app it temporarily
-# silences heads-up overlays and restores the original value when the game leaves.
+# Root-only system guard for ksu_unity_fps_api v2.2.
+# - Reads /data/adb/ksu_unity_fps_api.conf (root only; never the game data dir).
+# - While the game is top-app: temporarily silence heads-up overlays.
+# - While the game process exists: apply the configured lower render size/density.
+#   When the game process exits: restore 100% physical size/density immediately.
+# - At boot: reset any stale display override so normal use is full resolution.
 # No game memory/APK access, no anti-detection/hiding, no CPU voltage/thermal writes.
 
-MODDIR=${0%/*}
 PKG=com.tencent.rmcn
 CONF=/data/adb/ksu_unity_fps_api.conf
 STATE=/data/adb/ksu_unity_fps_api.state
 LOG=/data/adb/ksu_unity_fps_api.log
 PIDFILE=/data/adb/ksu_unity_fps_api.pid
+MIN_DENSITY=160
 trap '' HUP
 
 log() {
@@ -30,8 +32,13 @@ write_state() {
 
 load_conf() {
   HEADS_UP_GUARD=1
+  RES_GUARD=1
+  RES_SCALE_PCT=65
   [ -f "$CONF" ] && . "$CONF" 2>/dev/null
   [ "$HEADS_UP_GUARD" = 1 ] || HEADS_UP_GUARD=0
+  [ "$RES_GUARD" = 1 ] || RES_GUARD=0
+  case "$RES_SCALE_PCT" in ''|*[!0-9]*) RES_SCALE_PCT=65 ;; esac
+  if [ "$RES_SCALE_PCT" -lt 40 ] || [ "$RES_SCALE_PCT" -gt 100 ]; then RES_SCALE_PCT=65; fi
 }
 
 apply_guard() {
@@ -54,18 +61,43 @@ restore_guard() {
   write_state
 }
 
-game_active() {
-  set -- $(pidof "$PKG" 2>/dev/null)
-  pid=${1:-}
-  [ -n "$pid" ] || return 1
-  grep -q 'cpuset:/top-app' "/proc/$pid/cgroup" 2>/dev/null
+restore_resolution_full() {
+  wm size reset 2>/dev/null
+  wm density reset 2>/dev/null
+}
+
+apply_resolution_scaled() {
+  [ "$RES_GUARD" = 1 ] && [ "$RES_SCALE_PCT" -ge 40 ] && [ "$RES_SCALE_PCT" -lt 100 ] || return 1
+  raw_size=$(wm size 2>/dev/null | awk '/Physical size/{print $3}')
+  raw_density=$(wm density 2>/dev/null | awk '/Physical density/{print $3}')
+  pw=${raw_size%%x*}; ph=${raw_size##*x}
+  case "$pw$ph" in ''|*[!0-9]*) log "cannot parse physical size '$raw_size'"; return 1 ;; esac
+  nh=$((ph * RES_SCALE_PCT / 100 / 2 * 2))
+  nw=$((nh * pw / ph / 2 * 2))
+  [ "$nw" -gt 0 ] && [ "$nh" -gt 0 ] || return 1
+  nd="$raw_density"
+  if [ -n "$raw_density" ] && [ "$raw_density" -gt 0 ] 2>/dev/null; then
+    nd=$((raw_density * RES_SCALE_PCT / 100))
+    [ "$nd" -lt "$MIN_DENSITY" ] && nd=$MIN_DENSITY
+  fi
+  wm size "${nw}x${nh}" 2>/dev/null
+  [ -n "$nd" ] && wm density "$nd" 2>/dev/null
+  # Verify what the framework actually accepted before we consider it applied.
+  cur=$(wm size 2>/dev/null | awk '/Override size/{print $3}')
+  if [ "$cur" = "${nw}x${nh}" ]; then
+    log "game resolution -> ${nw}x${nh}/${nd} (${RES_SCALE_PCT}%)"
+    return 0
+  fi
+  log "game resolution apply failed (wanted ${nw}x${nh}, got '${cur}')"
+  return 1
 }
 
 cleanup() {
   trap - EXIT INT TERM
   restore_guard
+  restore_resolution_full
   rm -f "$PIDFILE"
-  log "daemon stopped"
+  log "daemon stopped; resolution restored to 100%"
   exit 0
 }
 
@@ -83,18 +115,36 @@ trap cleanup EXIT INT TERM
 read_state
 [ -n "$HU_SAVED" ] && restore_guard
 
-load_conf
+# Outside the game the device must be at 100% physical resolution. This also
+# clears any stale override left by the old global LowerSize module.
+restore_resolution_full
 log "daemon started (pid $$), root config only"
 active=0
+res_applied=0
 
 while true; do
   load_conf
-  if game_active; then
+  set -- $(pidof "$PKG" 2>/dev/null)
+  gpid=${1:-}
+  if [ -n "$gpid" ] && grep -q 'cpuset:/top-app' "/proc/$gpid/cgroup" 2>/dev/null; then
     if [ "$HEADS_UP_GUARD" = 1 ]; then apply_guard; else restore_guard; fi
     if [ "$active" = 0 ]; then active=1; log "game foreground"; fi
   else
     restore_guard
     if [ "$active" = 1 ]; then active=0; log "game left foreground"; fi
   fi
-  sleep 2
+
+  if [ -n "$gpid" ] && [ "$RES_GUARD" = 1 ] && [ "$RES_SCALE_PCT" -lt 100 ]; then
+    if [ "$res_applied" != "$RES_SCALE_PCT" ]; then
+      if apply_resolution_scaled; then res_applied="$RES_SCALE_PCT"; else res_applied=0; fi
+    fi
+  else
+    if [ "$res_applied" != 0 ]; then
+      restore_resolution_full
+      log "game process ended -> resolution restored to 100%"
+      res_applied=0
+    fi
+  fi
+
+  sleep 1
 done
